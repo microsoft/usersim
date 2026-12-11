@@ -14,10 +14,35 @@ typedef HANDLE WDFDEVICE;
 typedef HANDLE WDFDRIVER;
 typedef HANDLE WDFQUEUE;
 typedef HANDLE WDFREQUEST;
+typedef HANDLE WDFFILEOBJECT;
+typedef HANDLE WDFOBJECT;
+typedef int WDF_TRI_STATE;
+
+typedef void (*PFN_WDF_OBJECT_CONTEXT_CLEANUP)(_In_ WDFOBJECT object);
+typedef void (*PFN_WDF_OBJECT_CONTEXT_DESTROY)(_In_ WDFOBJECT object);
+typedef struct _WDF_OBJECT_CONTEXT_TYPE_INFO WDF_OBJECT_CONTEXT_TYPE_INFO;
+typedef const WDF_OBJECT_CONTEXT_TYPE_INFO* PCWDF_OBJECT_CONTEXT_TYPE_INFO;
+typedef PCWDF_OBJECT_CONTEXT_TYPE_INFO (*PFN_GET_UNIQUE_CONTEXT_TYPE)();
+
+struct _WDF_OBJECT_CONTEXT_TYPE_INFO
+{
+    ULONG Size;
+    LPCSTR ContextName;
+    size_t ContextSize;
+    PCWDF_OBJECT_CONTEXT_TYPE_INFO UniqueType;
+    PFN_GET_UNIQUE_CONTEXT_TYPE EvtDriverGetUniqueContextType;
+};
 
 typedef struct _WDF_OBJECT_ATTRIBUTES
 {
+    ULONG Size;
+    PFN_WDF_OBJECT_CONTEXT_CLEANUP EvtCleanupCallback;
+    PFN_WDF_OBJECT_CONTEXT_DESTROY EvtDestroyCallback;
+    int ExecutionLevel;
     int SynchronizationScope;
+    WDFOBJECT ParentObject;
+    size_t ContextSizeOverride;
+    PCWDF_OBJECT_CONTEXT_TYPE_INFO ContextTypeInfo;
 } WDF_OBJECT_ATTRIBUTES, *PWDF_OBJECT_ATTRIBUTES;
 typedef struct _WDFDEVICE_INIT WDFDEVICE_INIT, *PWDFDEVICE_INIT;
 
@@ -118,9 +143,28 @@ typedef _IRQL_requires_max_(DISPATCH_LEVEL) VOID(WdfDeviceInitSetCharacteristics
 typedef _Must_inspect_result_ _IRQL_requires_max_(PASSIVE_LEVEL) NTSTATUS(WdfDeviceInitAssignName_t)(
     _In_ PWDF_DRIVER_GLOBALS driver_globals, _In_ PWDFDEVICE_INIT device_init, _In_opt_ PCUNICODE_STRING device_name);
 
+typedef void (*PFN_WDF_DEVICE_FILE_CREATE)(_In_ WDFDEVICE device, _In_ WDFREQUEST request, _In_ WDFFILEOBJECT file);
+typedef void (*PFN_WDF_FILE_CLOSE)(_In_ WDFFILEOBJECT file);
+typedef void (*PFN_WDF_FILE_CLEANUP)(_In_ WDFFILEOBJECT file);
+
+typedef enum _WDF_FILEOBJECT_CLASS
+{
+    WdfFileObjectInvalid = 0,
+    WdfFileObjectNotRequired = 1,
+    WdfFileObjectWdfCanUseFsContext = 2,
+    WdfFileObjectWdfCanUseFsContext2 = 3,
+    WdfFileObjectWdfCannotUseFsContexts = 4,
+    WdfFileObjectCanBeOptional = 0x80000000
+} WDF_FILEOBJECT_CLASS;
+
 typedef struct _WDF_FILEOBJECT_CONFIG
 {
-    int unused;
+    ULONG Size;
+    PFN_WDF_DEVICE_FILE_CREATE EvtDeviceFileCreate;
+    PFN_WDF_FILE_CLOSE EvtFileClose;
+    PFN_WDF_FILE_CLEANUP EvtFileCleanup;
+    WDF_TRI_STATE AutoForwardCleanupClose;
+    WDF_FILEOBJECT_CLASS FileObjectClass;
 } WDF_FILEOBJECT_CONFIG, *PWDF_FILEOBJECT_CONFIG;
 
 typedef _IRQL_requires_max_(DISPATCH_LEVEL) VOID(WdfDeviceInitSetFileObjectConfig_t)(
@@ -148,7 +192,6 @@ typedef _Must_inspect_result_ _IRQL_requires_max_(PASSIVE_LEVEL) NTSTATUS(WdfDev
     _In_ PWDF_DRIVER_GLOBALS driver_globals, _In_ WDFDEVICE device, _In_ PCUNICODE_STRING symbolic_link_name);
 
 typedef int WDF_IO_QUEUE_DISPATCH_TYPE;
-typedef int WDF_TRI_STATE;
 typedef void* PFN_WDF_IO_QUEUE_IO_DEFAULT;
 typedef void* PFN_WDF_IO_QUEUE_IO_READ;
 typedef void* PFN_WDF_IO_QUEUE_IO_WRITE;
@@ -198,12 +241,22 @@ typedef _IRQL_requires_max_(DISPATCH_LEVEL)
 typedef _IRQL_requires_max_(DISPATCH_LEVEL)
     PDEVICE_OBJECT(WdfDeviceWdmGetDeviceObject_t)(_In_ PWDF_DRIVER_GLOBALS driver_globals, _In_ WDFDEVICE device);
 
-typedef HANDLE WDFOBJECT;
+typedef struct _FILE_OBJECT FILE_OBJECT, *PFILE_OBJECT;
+
+typedef PVOID(WdfObjectGetTypedContextWorker_t)(
+    _In_ PWDF_DRIVER_GLOBALS driver_globals, _In_ WDFOBJECT object, _In_ PCWDF_OBJECT_CONTEXT_TYPE_INFO type_info);
+
+typedef WDFFILEOBJECT(WdfRequestGetFileObject_t)(_In_ PWDF_DRIVER_GLOBALS driver_globals, _In_ WDFREQUEST request);
+
+typedef PFILE_OBJECT(WdfFileObjectWdmGetFileObject_t)(_In_ PWDF_DRIVER_GLOBALS driver_globals, _In_ WDFFILEOBJECT file);
+
+typedef VOID(WdfRequestComplete_t)(
+    _In_ PWDF_DRIVER_GLOBALS driver_globals, _In_ WDFREQUEST request, _In_ NTSTATUS status);
 
 typedef _IRQL_requires_max_(DISPATCH_LEVEL)
     VOID(WdfObjectDelete_t)(_In_ PWDF_DRIVER_GLOBALS driver_globals, _In_ WDFOBJECT object);
 
-typedef _IRQL_requires_max_(DISPATCH_LEVEL) VOID (WdfRequestCompleteWithInformation_t)(
+typedef _IRQL_requires_max_(DISPATCH_LEVEL) VOID(WdfRequestCompleteWithInformation_t)(
     _In_ PWDF_DRIVER_GLOBALS driver_globals, _In_ WDFREQUEST request, _In_ NTSTATUS status, _In_ ULONG_PTR information);
 
 typedef _Must_inspect_result_ _IRQL_requires_max_(DISPATCH_LEVEL) NTSTATUS(WdfRequestRetrieveInputBuffer_t)(
@@ -234,12 +287,16 @@ typedef enum _WDFFUNCENUM
     WdfDeviceCreateTableIndex = 75,
     WdfDeviceCreateSymbolicLinkTableIndex = 80,
     WdfDriverCreateTableIndex = 116,
+    WdfFileObjectWdmGetFileObjectTableIndex = 140,
     WdfIoQueueCreateTableIndex = 152,
     WdfIoQueueGetDeviceTableIndex = 157,
+    WdfObjectGetTypedContextWorkerTableIndex = 202,
     WdfObjectDeleteTableIndex = 208,
+    WdfRequestCompleteTableIndex = 263,
     WdfRequestCompleteWithInformationTableIndex = 265,
     WdfRequestRetrieveInputBufferTableIndex = 269,
     WdfRequestRetrieveOutputBufferTableIndex = 270,
+    WdfRequestGetFileObjectTableIndex = 277,
     WdfFunctionTableNumEntries = 444,
 } WDFFUNCENUM;
 
@@ -253,7 +310,8 @@ usersim_initialize_wdf();
  * @returns A WDFDEVICE handle, or NULL if not found.
  */
 USERSIM_API
-WDFDEVICE usersim_get_device_by_name(WDFDRIVER driver, _In_opt_ PCWSTR device_name);
+WDFDEVICE
+usersim_get_device_by_name(WDFDRIVER driver, _In_opt_ PCWSTR device_name);
 
 USERSIM_API
 WDFDRIVER
@@ -261,6 +319,24 @@ usersim_get_driver_from_module(HMODULE module);
 
 typedef WDFDRIVER (*usersim_dll_get_driver_from_module_t)();
 
+/**
+ * @brief Open an independent simulated device file, invoking its create callback.
+ * @returns A file handle, or INVALID_HANDLE_VALUE with GetLastError() set.
+ */
+USERSIM_API
+HANDLE
+usersim_create_file(_In_ WDFDEVICE device);
+
+/**
+ * @brief Close a simulated file handle. Outstanding requests retain its context until completion.
+ */
+USERSIM_API
+BOOL
+usersim_close_file(_In_ HANDLE file_handle);
+
+/**
+ * @brief Issue synchronous I/O through a simulated file. A legacy device handle uses a temporary file.
+ */
 USERSIM_API
 BOOL
 usersim_device_io_control(
